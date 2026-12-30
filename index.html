@@ -31,7 +31,7 @@ button{min-height:44px;border:0;border-radius:10px;cursor:pointer;touch-action:m
 .mid{flex:none;background:var(--paper);padding:10px 12px 4px}
 #mic{width:100%;min-height:68px;border-radius:34px;background:#16181d;color:#fff;font-weight:700;font-size:17px;line-height:1.3;display:flex;align-items:center;justify-content:center;gap:12px;box-shadow:0 0 0 calc(var(--v,0)*9px) #ffd45c}
 #mic svg,.say svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
-#mic.on{background:var(--gold);color:#16181d}#mic:disabled{background:#5b616d;cursor:default}
+#mic.on{background:var(--gold);color:#16181d}#mic.busy{background:#5b616d}
 .end{justify-content:flex-end}
 #newver{flex:none;background:#fff;color:#d00000;font-weight:700;font-size:14px;padding:8px 16px}
 .say{width:44px;height:44px;border-radius:22px;background:#ffffff26;color:#fff;display:grid;place-items:center;flex:none}
@@ -105,14 +105,15 @@ dialog button{background:#e9ecf2;color:var(--ink);padding:0 14px;font-weight:600
 
 <script>
 {
-const VERSION='2.1';
+const VERSION='2.2';
 const $=i=>document.getElementById(i), K='nitchu-hist';
 const S={flip:false,auto:true,loop:false,tone:'polite',rate:'1',terms:''};
 let items=[];
 try{items=JSON.parse(localStorage.getItem(K)||'[]')}catch{}
 const saveHist=()=>{try{localStorage.setItem(K,JSON.stringify(items.slice(-200)))}catch{}};
-/* Geminiへ直接つなぐ。上から順に使い、使えなくなったモデルは飛ばす */
-const MODELS=['gemini-3.8-flash','gemini-3.5-flash','gemini-flash-latest'];
+/* Geminiへ直接つなぐ。上から順に始め、返事が遅い・使えないときは次も同時に頼み、早く届いた訳を使う */
+const MODELS=[{m:'gemini-3.5-flash-lite',think:'minimal',at:0},{m:'gemini-3.6-flash',think:'minimal',at:3000},{m:'gemini-3.8-flash',think:'low',at:6000}];
+const LIMIT=20000;
 const KEYNAME='nitchu-key',SETNAME='nitchu-set';
 let apiKey='';try{apiKey=localStorage.getItem(KEYNAME)||''}catch{}
 const api={
@@ -144,7 +145,6 @@ interpret:async q=>{
     systemInstruction: { parts: [{ text: rule }] },
     contents: [{ role: 'user', parts: [input] }],
     generationConfig: {
-      thinkingConfig: { thinkingLevel: 'low' },
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'OBJECT',
@@ -158,28 +158,39 @@ interpret:async q=>{
     }
   };
 
-  let last=0;
-  for(const model of MODELS){
-    const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),40000);
-    let res,text;
-    try{res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},body:JSON.stringify(body),signal:stop.signal});text=await res.text()}
-    finally{clearTimeout(timer)}
-    if(res.ok){
-      try{return JSON.parse(JSON.parse(text).candidates[0].content.parts.filter(p=>p.text&&!p.thought).map(p=>p.text).join(''))}
-      catch{return{error:'訳を受け取れませんでした。もう一度お試しください。'}}}
-    last=res.status;
-    if(last===401||last===403||/API key/i.test(text))return{error:'APIキーが正しくないか、使えない設定です。「設定」でキーを確認してください。'};
-    if(last===429)return{error:'Geminiの利用上限に達しました。少し待ってからお試しください。'}}
-  return{error:'翻訳につながりませんでした（'+last+'）。少し待ってからお試しください。'}}};
+  return race(body,q.signal)}};
+function race(body,signal){return new Promise(done=>{
+  const all=new AbortController(),timers=[];let left=MODELS.length,next=0,bad=null;
+  const end=v=>{timers.forEach(clearTimeout);all.abort();done(v)};
+  signal?.addEventListener('abort',()=>end({cancel:true}));
+  const fail=e=>{if(!bad||e.rank>bad.rank)bad=e;left--;if(!left)end({error:bad.text});else start()};
+  const log=[];
+  async function one(x){
+    try{
+      const b={...body,generationConfig:{...body.generationConfig,...(x.think?{thinkingConfig:{thinkingLevel:x.think}}:{})}};
+      const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+x.m+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},body:JSON.stringify(b),signal:all.signal});
+      const text=await res.text();
+      if(res.ok)return end(JSON.parse(JSON.parse(text).candidates[0].content.parts.filter(p=>p.text&&!p.thought).map(p=>p.text).join('')));
+      const c=res.status;log.push(c);
+      if(c===400&&x.think&&!/API key/i.test(text))return one({...x,think:''});
+      if(c===401||c===403||/API key/i.test(text))return end({error:'APIキーが正しくないか、使えない設定です（'+c+'）。「設定」でキーを確認してください。'});
+      fail(c===429?{rank:3,text:'Geminiの利用上限に達しました（429）。少し待ってからお試しください。'}:{rank:2,text:'翻訳につながりませんでした（'+c+'）。少し待ってからお試しください。'});
+    }catch{if(!all.signal.aborted)fail({rank:1,text:'通信できないか、訳を受け取れませんでした。電波を確認して、もう一度お試しください。'})}}
+  function start(){if(next<MODELS.length&&!all.signal.aborted)one(MODELS[next++])}
+  start();
+  MODELS.slice(1).forEach((x,i)=>timers.push(setTimeout(()=>{if(next===i+1)start()},x.at)));
+  timers.push(setTimeout(()=>end({error:'20秒待ってもGeminiの返事がありませんでした'+(log.length?'（'+log.join('・')+'）':'')+'。もう一度お試しください。'}),LIMIT))})}
 const server=(fn,a)=>api[fn](a);
 const other=l=>l==='ja'?'zh':'ja', lg=l=>l==='zh'?'zh-CN':'ja';
-let state='idle', job=0, primed=false;
+let state='idle', job=0, primed=false, clock=0, cancel=null;
 
 function msg(t){$('msg').hidden=!t;$('msg').firstElementChild.textContent=t||''}
 function put(l,t){const p=$('t'+l);p.textContent=t;const n=t.length;p.parentNode.style.fontSize=n<24?'28px':n<60?'23px':n<130?'19px':'17px'}
 function home(){const x=items.at(-1);if(x){put(x.from,x.src);put(other(x.from),x.dst)}else{put('zh','请按中间的按钮说话。\n中文、日语都可以，会自动翻译。');put('ja','中央のボタンを押して話してください。\n日本語か中国語かは自動で判別します。')}}
-function setState(s){state=s;const m=$('mic');m.classList.toggle('on',s==='rec');m.disabled=s==='busy';if(s!=='rec')m.style.setProperty('--v',0);
-  $('miclabel').textContent={idle:'話す ／ 说话',rec:'聞いています ／ 正在听',busy:'翻訳中… ／ 翻译中…',say:'読み上げ中 ／ 朗读中'}[s]}
+function setState(s){state=s;const m=$('mic');m.classList.toggle('on',s==='rec');m.classList.toggle('busy',s==='busy');clearInterval(clock);
+  if(s==='busy'){const t0=Date.now();clock=setInterval(()=>{$('miclabel').textContent='翻訳中 '+Math.round((Date.now()-t0)/1000)+'秒（押すとやめる）'},1000)}
+  if(s!=='rec')m.style.setProperty('--v',0);
+  $('miclabel').textContent={idle:'話す ／ 说话',rec:'聞いています（話し終えたら押す）',busy:'翻訳中… ／ 翻译中…',say:'読み上げ中 ／ 朗读中'}[s]}
 
 /* iPhone：録音と読み上げで音の出し方を切り替える（切り替えないと読み上げが小さくなることがある） */
 function audioMode(t){try{if(navigator.audioSession)navigator.audioSession.type=t}catch{}}
@@ -200,12 +211,12 @@ function say(l,t){return new Promise(done=>{
 let ctx=null, live=null;
 async function record(){
   msg('');hush();audioMode('play-and-record');setState('rec');
-  const me=live={chunks:[],n:0,spoke:0,quiet:0,floor:.01,end:null};
+  const me=live={chunks:[],n:0,spoke:0,quiet:0,floor:.01,peak:0};
   try{
     ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
     const resumed=ctx.resume();
     me.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-    await resumed;
+    await Promise.race([resumed,new Promise(ok=>setTimeout(ok,800))]);if(ctx.state!=='running')ctx.resume();
   }catch(e){
     if(live===me){live=null;setState('idle')}me.stream?.getTracks().forEach(t=>t.stop());
     return msg(e.name==='NotFoundError'?'マイクが見つかりません。':e.name==='NotAllowedError'?'マイクが許可されていません。iPhoneの「設定」→「アプリ」→「Safari」→「マイク」を「確認」か「許可」にして、このページを開き直してください。':'マイクを始められませんでした（'+e.name+'）。ほかのアプリの通話や録音を終えて、もう一度お試しください。')}
@@ -217,15 +228,17 @@ async function record(){
     const d=e.inputBuffer.getChannelData(0);let p=0;for(const v of d)p+=v*v;
     const r=Math.sqrt(p/d.length);
     me.chunks.push(new Float32Array(d));me.n+=sec;
-    const loud=r>Math.max(.012,me.floor*3);
+    const talking=me.spoke>=.25;if(r>me.peak)me.peak=r;else me.peak*=.995;
+    const loud=r>(talking?Math.max(.008,me.peak*.25):Math.max(.012,me.floor*3));
     if(loud){me.spoke+=sec;me.quiet=0}else{me.quiet+=sec;me.floor=me.floor*.9+r*.1}
     $('mic').style.setProperty('--v',Math.min(1,r*8).toFixed(2));
     if(me.spoke<.25&&me.chunks.length*sec>1&&!loud)me.chunks.shift();
-    if(me.spoke>=.25&&me.quiet>1.3||me.n>60&&me.spoke>=.25)finish();
+    if(me.spoke>=.25&&me.quiet>1.2||me.n>30&&me.spoke>=.25)finish();
     else if(me.spoke<.25&&me.n>15)finish()};
-  src.connect(node);node.connect(ctx.destination)}
+  src.connect(node);node.connect(ctx.destination);
+  setTimeout(()=>{if(live!==me||me.n>0)return;live=null;me.close();try{ctx.close()}catch{}ctx=null;setState('idle');if(S.loop)setLoop(false);msg('マイクの音を受け取れませんでした。もう一度「話す」を押してください。')},2500)}
 function finish(force){
-  const me=live;if(!me)return;live=null;me.close?.();
+  const me=live;if(!me)return;if(!me.close)return;live=null;me.close();
   if(!me.chunks.length||(me.spoke<.25&&!force)){setState('idle');if(S.loop&&!force)setLoop(false);return msg('声が聞こえませんでした。もう一度押して話してください。')}
   run({audio:wav(me.chunks,ctx.sampleRate)})}
 function wav(chunks,rate){
@@ -240,10 +253,11 @@ function wav(chunks,rate){
 
 /* 翻訳 */
 async function run(q){
-  const id=++job;setState('busy');msg('');
+  const id=++job;setState('busy');msg('');cancel=new AbortController();
   const recent=items.slice(-6).map(x=>({原文:x.src,訳文:x.dst}));
-  let r;try{r=await server('interpret',{...q,tone:S.tone,terms:S.terms,ctx:recent})}catch{r={error:'通信できませんでした。電波を確認して、もう一度お試しください。'}}
+  let r;try{r=await server('interpret',{...q,tone:S.tone,terms:S.terms,ctx:recent,signal:cancel.signal})}catch{r={error:'通信できませんでした。電波を確認して、もう一度お試しください。'}}
   if(id!==job)return;
+  if(r?.cancel){if(q.text)$('draft').value=q.text;return setState('idle')}
   if(!r||r.error||!/^(ja|zh)$/.test(r.lang)||!r.translation){
     setState('idle');if(q.text&&!$('draft').value)$('draft').value=q.text;
     if(S.loop)setLoop(false);
@@ -280,7 +294,7 @@ let tm=0;const saveSet=()=>{clearTimeout(tm);tm=setTimeout(()=>server('saveSetti
 function flags(){$('app').classList.toggle('flip',S.flip);$('bflip').setAttribute('aria-pressed',S.flip);$('bloop').setAttribute('aria-pressed',S.loop);
   $('auto').value=S.auto?'1':'';for(const k of['tone','rate','terms'])$(k).value=S[k]}
 function setLoop(v){S.loop=v;flags();saveSet()}
-$('mic').onclick=()=>{prime();if(state==='rec')finish(true);else if(state==='say'){job++;hush();setState('idle');record()}else if(state==='idle')record()};
+$('mic').onclick=()=>{prime();if(state==='rec')finish(true);else if(state==='busy')cancel?.abort();else if(state==='say'){job++;hush();setState('idle');record()}else if(state==='idle')record()};
 for(const l of['zh','ja'])$('say'+l).onclick=()=>{const x=items.at(-1);if(x&&state==='idle')say(l,x.from===l?x.src:x.dst)};
 $('typed').onsubmit=e=>{e.preventDefault();const t=$('draft').value.trim();if(!t||state==='busy')return;prime();hush();
   if(live){const me=live;live=null;me.close?.()}
