@@ -54,7 +54,7 @@ button{min-height:44px;border:0;border-radius:10px;cursor:pointer;touch-action:m
   <nav class="bar" aria-label="操作">
     <button id="bhist">履歴</button>
     <button id="bflip" aria-pressed="false">相手側を反転</button>
-    <button id="bloop" aria-pressed="false">続けて聞く</button>
+    <button id="bear" aria-pressed="false">イヤホン</button>
     <button id="bset">設定</button>
   </nav>
 </div>
@@ -92,22 +92,22 @@ dialog button{background:#e9ecf2;color:var(--ink);padding:0 14px;font-weight:600
 <p class="note" id="keynote"></p>
 <label for="auto">訳したあとの読み上げ</label>
 <select id="auto"><option value="1">自動で読み上げる</option><option value="">読み上げない</option></select>
-<label for="tone">訳し方</label>
+<label for="tone">訳し方（文字入力のとき）</label>
 <select id="tone"><option value="polite">丁寧（取引先・仕事向け）</option><option value="casual">くだけた（友人向け）</option></select>
-<label for="rate">読み上げの速さ</label>
+<label for="rate">読み上げの速さ（文字入力・履歴のとき）</label>
 <select id="rate"><option value="0.8">ゆっくり</option><option value="1">ふつう</option><option value="1.2">速い</option></select>
 <label for="terms">用語の登録</label>
 <textarea id="terms" rows="6" placeholder="見積書=报价单&#10;省エネ計算=节能计算"></textarea>
-<p class="note">1行に1つ「日本語=中国語」で書くと、必ずその訳を使います。人名や会社名の登録に便利です。</p>
+<p class="note">1行に1つ「日本語=中国語」で書くと、その訳を優先します。人名や会社名の登録に便利です。</p>
 <p class="note">話した声と文字は、翻訳のためGoogleのGeminiに送ります。このアプリは録音を保存しません。APIキー・設定・履歴は、このiPhoneのブラウザの中だけに残ります。</p>
-<p class="note">バージョン <span id="ver"></span>（2026年12月30日）</p>
+<p class="note">バージョン <span id="ver"></span>（2027年1月2日）</p>
 </div></dialog>
 
 <script>
 {
-const VERSION='2.2';
+const VERSION='3.0';
 const $=i=>document.getElementById(i), K='nitchu-hist';
-const S={flip:false,auto:true,loop:false,tone:'polite',rate:'1',terms:''};
+const S={flip:false,auto:true,ear:false,tone:'polite',rate:'1',terms:''};
 let items=[];
 try{items=JSON.parse(localStorage.getItem(K)||'[]')}catch{}
 const saveHist=()=>{try{localStorage.setItem(K,JSON.stringify(items.slice(-200)))}catch{}};
@@ -182,15 +182,15 @@ function race(body,signal){return new Promise(done=>{
   timers.push(setTimeout(()=>end({error:'20秒待ってもGeminiの返事がありませんでした'+(log.length?'（'+log.join('・')+'）':'')+'。もう一度お試しください。'}),LIMIT))})}
 const server=(fn,a)=>api[fn](a);
 const other=l=>l==='ja'?'zh':'ja', lg=l=>l==='zh'?'zh-CN':'ja';
-let state='idle', job=0, primed=false, clock=0, cancel=null;
+let state='', speaking=false, job=0, primed=false, clock=0, cancel=null;
 
 function msg(t){$('msg').hidden=!t;$('msg').firstElementChild.textContent=t||''}
 function put(l,t){const p=$('t'+l);p.textContent=t;const n=t.length;p.parentNode.style.fontSize=n<24?'28px':n<60?'23px':n<130?'19px':'17px'}
-function home(){const x=items.at(-1);if(x){put(x.from,x.src);put(other(x.from),x.dst)}else{put('zh','请按中间的按钮说话。\n中文、日语都可以，会自动翻译。');put('ja','中央のボタンを押して話してください。\n日本語か中国語かは自動で判別します。')}}
-function setState(s){state=s;const m=$('mic');m.classList.toggle('on',s==='rec');m.classList.toggle('busy',s==='busy');clearInterval(clock);
+function home(){const x=items.at(-1);if(x){put(x.from,x.src);put(other(x.from),x.dst)}else{put('zh','按一次中间的按钮，就可以一直对话。\n中文、日语都会自动翻译。');put('ja','中央のボタンを1回押すと、そのまま会話できます。\n日本語も中国語も自動で訳します。')}}
+function setState(s){if(s===state&&s!=='busy'&&$('miclabel').textContent)return;state=s;const m=$('mic');m.classList.toggle('on',s==='live'||s==='say');m.classList.toggle('busy',s==='busy'||s==='join');clearInterval(clock);
   if(s==='busy'){const t0=Date.now();clock=setInterval(()=>{$('miclabel').textContent='翻訳中 '+Math.round((Date.now()-t0)/1000)+'秒（押すとやめる）'},1000)}
-  if(s!=='rec')m.style.setProperty('--v',0);
-  $('miclabel').textContent={idle:'話す ／ 说话',rec:'聞いています（話し終えたら押す）',busy:'翻訳中… ／ 翻译中…',say:'読み上げ中 ／ 朗读中'}[s]}
+  if(s!=='live')m.style.setProperty('--v',0);
+  $('miclabel').textContent={idle:'会話を始める ／ 开始对话',join:'つないでいます… ／ 连接中…',live:'聞いています（押すと終了）',busy:'翻訳中… ／ 翻译中…',say:'読み上げ中（押すと止める）'}[s]}
 
 /* iPhone：録音と読み上げで音の出し方を切り替える（切り替えないと読み上げが小さくなることがある） */
 function audioMode(t){try{if(navigator.audioSession)navigator.audioSession.type=t}catch{}}
@@ -199,59 +199,116 @@ function hush(){try{speechSynthesis.cancel()}catch{}}
 function prime(){if(primed||!window.speechSynthesis)return;primed=true;const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}
 function say(l,t){return new Promise(done=>{
   if(!window.speechSynthesis){msg('このブラウザは読み上げに対応していません。');return done()}
-  hush();audioMode('playback');
+  hush();if(!L)audioMode('playback');speaking=true;
   const u=new SpeechSynthesisUtterance(t),code=l==='zh'?'zh-CN':'ja-JP';
   u.lang=code;u.rate=+S.rate;
   const v=speechSynthesis.getVoices().find(v=>v.lang.replace('_','-')===code);if(v)u.voice=v;
-  const t0=setTimeout(done,4000+t.length*500);
-  u.onend=u.onerror=()=>{clearTimeout(t0);done()};
+  const fin=()=>{setTimeout(()=>speaking=false,300);done()},t0=setTimeout(fin,4000+t.length*500);
+  u.onend=u.onerror=()=>{clearTimeout(t0);fin()};
   say.u=u;speechSynthesis.speak(u)})}
 
-/* 録音：話し終わり（約1.3秒の無音）を自動で見つけ、16kHzのWAVにして送る */
-let ctx=null, live=null;
-async function record(){
-  msg('');hush();audioMode('play-and-record');setState('rec');
-  const me=live={chunks:[],n:0,spoke:0,quiet:0,floor:.01,peak:0};
-  try{
-    ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
-    const resumed=ctx.resume();
-    me.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-    await Promise.race([resumed,new Promise(ok=>setTimeout(ok,800))]);if(ctx.state!=='running')ctx.resume();
-  }catch(e){
-    if(live===me){live=null;setState('idle')}me.stream?.getTracks().forEach(t=>t.stop());
-    return msg(e.name==='NotFoundError'?'マイクが見つかりません。':e.name==='NotAllowedError'?'マイクが許可されていません。iPhoneの「設定」→「アプリ」→「Safari」→「マイク」を「確認」か「許可」にして、このページを開き直してください。':'マイクを始められませんでした（'+e.name+'）。ほかのアプリの通話や録音を終えて、もう一度お試しください。')}
-  if(live!==me)return me.stream.getTracks().forEach(t=>t.stop());
-  const src=ctx.createMediaStreamSource(me.stream),node=ctx.createScriptProcessor(4096,1,1),sec=4096/ctx.sampleRate;
-  me.close=()=>{node.onaudioprocess=null;src.disconnect();node.disconnect();me.stream.getTracks().forEach(t=>t.stop())};
-  node.onaudioprocess=e=>{
-    if(live!==me)return;
-    const d=e.inputBuffer.getChannelData(0);let p=0;for(const v of d)p+=v*v;
-    const r=Math.sqrt(p/d.length);
-    me.chunks.push(new Float32Array(d));me.n+=sec;
-    const talking=me.spoke>=.25;if(r>me.peak)me.peak=r;else me.peak*=.995;
-    const loud=r>(talking?Math.max(.008,me.peak*.25):Math.max(.012,me.floor*3));
-    if(loud){me.spoke+=sec;me.quiet=0}else{me.quiet+=sec;me.floor=me.floor*.9+r*.1}
-    $('mic').style.setProperty('--v',Math.min(1,r*8).toFixed(2));
-    if(me.spoke<.25&&me.chunks.length*sec>1&&!loud)me.chunks.shift();
-    if(me.spoke>=.25&&me.quiet>1.2||me.n>30&&me.spoke>=.25)finish();
-    else if(me.spoke<.25&&me.n>15)finish()};
-  src.connect(node);node.connect(ctx.destination);
-  setTimeout(()=>{if(live!==me||me.n>0)return;live=null;me.close();try{ctx.close()}catch{}ctx=null;setState('idle');if(S.loop)setLoop(false);msg('マイクの音を受け取れませんでした。もう一度「話す」を押してください。')},2500)}
-function finish(force){
-  const me=live;if(!me)return;if(!me.close)return;live=null;me.close();
-  if(!me.chunks.length||(me.spoke<.25&&!force)){setState('idle');if(S.loop&&!force)setLoop(false);return msg('声が聞こえませんでした。もう一度押して話してください。')}
-  run({audio:wav(me.chunks,ctx.sampleRate)})}
-function wav(chunks,rate){
-  const len=chunks.reduce((a,c)=>a+c.length,0),all=new Float32Array(len);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
-  const to=Math.min(16000,rate),k=rate/to,n=Math.floor(len/k),b=new DataView(new ArrayBuffer(44+n*2));
-  const w=(p,t)=>[...t].forEach((c,i)=>b.setUint8(p+i,c.charCodeAt(0)));
-  w(0,'RIFF');b.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);
-  b.setUint32(24,to,true);b.setUint32(28,to*2,true);b.setUint16(32,2,true);b.setUint16(34,16,true);w(36,'data');b.setUint32(40,n*2,true);
-  for(let i=0;i<n;i++){const a=Math.floor(i*k),z=Math.max(a+1,Math.floor((i+1)*k));let v=0;for(let j=a;j<z;j++)v+=all[j]||0;v=Math.max(-1,Math.min(1,v/(z-a)));b.setInt16(44+i*2,v*32767,true)}
-  const u=new Uint8Array(b.buffer);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));
-  return btoa(s)}
+/* ===== 同時通訳（Gemini Live Translate） =====
+   「日本語へ」「中国語へ」の2本を同時につなぎ、話し声を流し続ける。
+   それぞれ訳す先と同じ言語には黙るので、話した言語に合う側だけが訳を返す。 */
+const LIVE=['gemini-4-live-translate','gemini-3.5-live-translate-preview'];
+const WS='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
+let L=null, ctx=null, lock=null;
+const langOf=(code,t,prev)=>/^ja/i.test(code||'')?'ja':/^(zh|cmn|yue)/i.test(code||'')?'zh':kana(t)?'ja':prev;
+const kana=t=>/[ぁ-ゖァ-ヺ]/.test(t);
+function b64(u){let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)}
+function unb64(t){const s=atob(t),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return new Int16Array(u.buffer,0,u.length>>1)}
 
-/* 翻訳 */
+function connect(me,to){
+  const c=me.conn[to];c.ready=false;
+  const w=c.ws=new WebSocket(WS+encodeURIComponent(apiKey));w.binaryType='arraybuffer';
+  const late=setTimeout(()=>{if(!c.ready)w.close()},10000);
+  w.onopen=()=>{
+    const setup={model:'models/'+LIVE[me.model],generationConfig:{responseModalities:['AUDIO'],translationConfig:{targetLanguageCode:to==='zh'?'zh-Hans':'ja',echoTargetLanguage:false}},
+      inputAudioTranscription:{},outputAudioTranscription:{},contextWindowCompression:{slidingWindow:{}}};
+    if(me.model===0&&S.terms.trim())setup.systemInstruction={parts:[{text:'次の用語（日本語=中国語）は必ずこの訳を使う：\n'+S.terms.trim()}]};
+    w.send(JSON.stringify({setup}))};
+  w.onmessage=e=>{
+    if(L!==me||c.ws!==w)return;
+    let m;try{m=JSON.parse(typeof e.data==='string'?e.data:new TextDecoder().decode(e.data))}catch{return}
+    if(m.setupComplete){clearTimeout(late);c.ready=true;c.fail=0;for(const a of c.wait)w.send(a);c.wait=[];if(me.conn.ja.ready&&me.conn.zh.ready&&state==='join')setState('live');return}
+    if(m.goAway){c.ws=null;connect(me,to);setTimeout(()=>w.close(),1500);return}
+    const s=m.serverContent;if(!s)return;
+    if(s.inputTranscription?.text)heard(me,to,s.inputTranscription);
+    if(s.outputTranscription?.text)spoke(me,to,s.outputTranscription.text);
+    for(const p of s.modelTurn?.parts||[])if(p.inlineData?.data)voice(me,to,p.inlineData)};
+  w.onclose=e=>{
+    clearTimeout(late);if(L!==me||c.ws!==w)return;
+    const why=e.reason||'';
+    if(/API key|API_KEY/i.test(why))return stopLive('APIキーが正しくありません。「設定」でキーを確認してください。');
+    if(/quota|exceeded|billing/i.test(why))return stopLive('Geminiの利用上限に達しました。少し待つか、有料枠への切り替えを検討してください。');
+    if(!c.ready&&/not found|not supported|not available/i.test(why)&&me.model<LIVE.length-1){me.model++;for(const k of['ja','zh']){const o=me.conn[k].ws;me.conn[k].ws=null;o?.close();connect(me,k)}return}
+    if(++c.fail>4)return stopLive('つながりませんでした（'+e.code+(why?' '+why.slice(0,80):'')+'）。電波を確認して、もう一度お試しください。');
+    setTimeout(()=>{if(L===me&&c.ws===w)connect(me,to)},300*c.fail)}}
+
+/* 文字：seg[to] は「toへ訳している今の発言」 */
+function heard(me,to,t){
+  me.last=Date.now();
+  const from=langOf(t.languageCode,t.text,me.lang);if(from)me.lang=from;
+  if(from!==other(to))return;
+  const g=me.seg[to];g.src+=t.text;g.at=Date.now();show(me,to)}
+function spoke(me,to,t){const g=me.seg[to];g.dst+=t;g.at=me.last=Date.now();show(me,to)}
+function show(me,to){const g=me.seg[to];live2(other(to),g.src||'…');live2(to,g.dst||'…')}
+function live2(l,t){put(l,t.trim());const b=$('t'+l).parentNode;b.scrollTop=b.scrollHeight}
+function settle(me,to){const g=me.seg[to];if(g.dst.trim()){items.push({from:other(to),src:g.src.trim()||'（聞き取り文なし）',dst:g.dst.trim(),at:Date.now()});saveHist()}me.seg[to]={src:'',dst:'',at:0}}
+
+/* 声：イヤホンならすぐ流す。スピーカーなら話の切れ目まで待ち、流している間はマイクを止める（自分の声の訳し直しを防ぐ） */
+function voice(me,to,d){
+  if(!S.auto)return;
+  const rate=+(/rate=(\d+)/.exec(d.mimeType||'')||[])[1]||24000,pcm=unb64(d.data);if(!pcm.length)return;
+  const b=ctx.createBuffer(1,pcm.length,rate),f=b.getChannelData(0);for(let i=0;i<pcm.length;i++)f[i]=pcm[i]/32768;
+  if(S.ear||me.until>ctx.currentTime)play(me,b);else me.hold.push(b)}
+function play(me,b){const n=ctx.createBufferSource();n.buffer=b;n.connect(ctx.destination);const at=Math.max(ctx.currentTime+.03,me.until);n.start(at);me.until=at+b.duration;me.nodes.add(n);n.onended=()=>me.nodes.delete(n)}
+function shut(me){me.hold=[];me.nodes.forEach(n=>{try{n.stop()}catch{}});me.nodes.clear();me.until=0}
+
+async function startLive(){
+  if(!apiKey){msg('「設定」を開いて、Gemini APIキーを登録してください。');return}
+  msg('');hush();audioMode('play-and-record');
+  const blank=()=>({src:'',dst:'',at:0}),conn=()=>({ws:null,ready:false,wait:[],fail:0});
+  const me=L={model:0,conn:{ja:conn(),zh:conn()},seg:{ja:blank(),zh:blank()},lang:'',last:Date.now(),hold:[],nodes:new Set(),until:0,quiet:0,peak:0,frames:0};
+  setState('join');connect(me,'ja');connect(me,'zh');
+  try{
+    if(!ctx||ctx.state==='closed')ctx=new (window.AudioContext||window.webkitAudioContext)();
+    ctx.resume();
+    me.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){
+    if(L===me)stopLive(e.name==='NotFoundError'?'マイクが見つかりません。':e.name==='NotAllowedError'?'マイクが許可されていません。iPhoneの「設定」→「アプリ」→「Safari」→「マイク」を「確認」か「許可」にして、このページを開き直してください。':'マイクを始められませんでした（'+e.name+'）。ほかのアプリの通話や録音を終えて、もう一度お試しください。');
+    return}
+  if(L!==me)return me.stream.getTracks().forEach(t=>t.stop());
+  if(ctx.state!=='running')ctx.resume();
+  const src=ctx.createMediaStreamSource(me.stream),node=me.node=ctx.createScriptProcessor(4096,1,1),sec=4096/ctx.sampleRate;me.src=src;
+  node.onaudioprocess=e=>{
+    if(L!==me)return;me.frames++;
+    const d=e.inputBuffer.getChannelData(0),busy=!S.ear&&(me.until+.25>ctx.currentTime&&me.until>0||speaking);
+    let p=0;for(const v of d)p+=v*v;const r=busy?0:Math.sqrt(p/d.length);
+    me.peak=r>me.peak?r:me.peak*.99;
+    if(r>Math.max(.008,me.peak*.25))me.quiet=0;else me.quiet+=sec;
+    $('mic').style.setProperty('--v',Math.min(1,r*8).toFixed(2));
+    const k=ctx.sampleRate/16000,n=Math.round(d.length/k),o=new Int16Array(n);
+    if(!busy)for(let i=0;i<n;i++){const a=Math.floor(i*k),z=Math.min(d.length,Math.max(a+1,Math.floor((i+1)*k)));let v=0;for(let j=a;j<z;j++)v+=d[j];o[i]=Math.max(-1,Math.min(1,v/Math.max(1,z-a)))*32767}
+    const pack=JSON.stringify({realtimeInput:{audio:{data:b64(new Uint8Array(o.buffer)),mimeType:'audio/pcm;rate=16000'}}});
+    for(const to of['ja','zh']){const c=me.conn[to];if(c.ready&&c.ws?.readyState===1)c.ws.send(pack);else if(c.wait.push(pack)>120)c.wait.shift()}
+    if(state==='live'||state==='say')setState(busy&&me.until>0?'say':'live')};
+  src.connect(node);node.connect(ctx.destination);
+  me.timer=setInterval(()=>{
+    if(L!==me)return;const now=Date.now();
+    if(me.hold.length&&(me.quiet>.6||now-me.last>1500)){const h=me.hold;me.hold=[];h.forEach(b=>play(me,b))}
+    for(const to of['ja','zh']){const g=me.seg[to];if(g.at&&now-g.at>(g.dst?2500:8000))settle(me,to)}
+    if(now-me.last>180000)stopLive('3分間会話がなかったので、自動で終了しました。')},150);
+  setTimeout(()=>{if(L===me&&!me.frames){try{ctx.close()}catch{}ctx=null;stopLive('マイクの音を受け取れませんでした。もう一度押してください。')}},3000);
+  navigator.wakeLock?.request('screen').then(l=>{if(L===me)lock=l;else l.release()}).catch(()=>{})}
+function stopLive(why){
+  const me=L;if(!me)return;L=null;clearInterval(me.timer);shut(me);
+  for(const to of['ja','zh']){const w=me.conn[to].ws;me.conn[to].ws=null;try{w?.close()}catch{}settle(me,to)}
+  if(me.node){me.node.onaudioprocess=null;me.node.disconnect();me.src.disconnect()}
+  me.stream?.getTracks().forEach(t=>t.stop());lock?.release().catch(()=>{});lock=null;
+  setState('idle');msg(why||'')}
+
+/* 文字入力の翻訳 */
 async function run(q){
   const id=++job;setState('busy');msg('');cancel=new AbortController();
   const recent=items.slice(-6).map(x=>({原文:x.src,訳文:x.dst}));
@@ -260,12 +317,10 @@ async function run(q){
   if(r?.cancel){if(q.text)$('draft').value=q.text;return setState('idle')}
   if(!r||r.error||!/^(ja|zh)$/.test(r.lang)||!r.translation){
     setState('idle');if(q.text&&!$('draft').value)$('draft').value=q.text;
-    if(S.loop)setLoop(false);
     return msg(r?.error||'言葉を聞き取れませんでした。もう一度お試しください。')}
   items.push({from:r.lang,src:r.original,dst:r.translation,at:Date.now()});saveHist();home();
   if(S.auto){setState('say');await say(other(r.lang),r.translation);if(id!==job||state!=='say')return}
-  setState('idle');
-  if(S.loop&&!document.hidden&&!document.querySelector('dialog[open]'))record()}
+  setState('idle')}
 
 /* 履歴 */
 async function copy(t,b){const o=b.textContent;let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch{const a=document.createElement('textarea');a.value=t;b.after(a);a.select();try{ok=document.execCommand('copy')}catch{}a.remove()}b.textContent=ok?'コピーしました':'コピーできません';setTimeout(()=>b.textContent=o,1500)}
@@ -291,16 +346,15 @@ keyNote();
 
 /* 操作 */
 let tm=0;const saveSet=()=>{clearTimeout(tm);tm=setTimeout(()=>server('saveSettings',S).catch(()=>msg('設定を保存できませんでした。')),600)};
-function flags(){$('app').classList.toggle('flip',S.flip);$('bflip').setAttribute('aria-pressed',S.flip);$('bloop').setAttribute('aria-pressed',S.loop);
+function flags(){$('app').classList.toggle('flip',S.flip);$('bflip').setAttribute('aria-pressed',S.flip);$('bear').setAttribute('aria-pressed',S.ear);
   $('auto').value=S.auto?'1':'';for(const k of['tone','rate','terms'])$(k).value=S[k]}
-function setLoop(v){S.loop=v;flags();saveSet()}
-$('mic').onclick=()=>{prime();if(state==='rec')finish(true);else if(state==='busy')cancel?.abort();else if(state==='say'){job++;hush();setState('idle');record()}else if(state==='idle')record()};
-for(const l of['zh','ja'])$('say'+l).onclick=()=>{const x=items.at(-1);if(x&&state==='idle')say(l,x.from===l?x.src:x.dst)};
+$('mic').onclick=()=>{prime();if(state==='busy')cancel?.abort();else if(L&&state==='say')shut(L);else if(L)stopLive();else{job++;startLive()}};
+for(const l of['zh','ja'])$('say'+l).onclick=()=>{const x=items.at(-1);if(x&&(state==='idle'||state==='live'))say(l,x.from===l?x.src:x.dst)};
 $('typed').onsubmit=e=>{e.preventDefault();const t=$('draft').value.trim();if(!t||state==='busy')return;prime();hush();
-  if(live){const me=live;live=null;me.close?.()}
+  if(L)stopLive();
   $('draft').value='';$('draft').blur();run({text:t})};
 $('bflip').onclick=()=>{S.flip=!S.flip;flags();saveSet()};
-$('bloop').onclick=()=>setLoop(!S.loop);
+$('bear').onclick=()=>{S.ear=!S.ear;flags();saveSet();msg(S.ear?'イヤホン用：話している途中から訳を流します。必ずイヤホンをつけてください。':'スピーカー用：話の切れ目で訳を流します。流れている間はマイクを止めます。')};
 $('bmsg').onclick=()=>msg('');
 $('bhist').onclick=()=>{drawList();$('hist').showModal()};
 $('bset').onclick=()=>$('sett').showModal();
@@ -310,11 +364,11 @@ let sure=0;$('bclear').onclick=()=>{const b=$('bclear');if(Date.now()-sure>4000)
 $('auto').onchange=()=>{S.auto=!!$('auto').value;saveSet()};
 for(const k of['tone','rate','terms'])$(k).addEventListener('input',()=>{S[k]=$(k).value;saveSet()});
 const check=()=>server('getVersion').then(v=>{$('newver').hidden=v===VERSION}).catch(()=>{});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(live){const me=live;live=null;me.close?.();setState('idle')}}else check()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLive('画面を離れたので、会話を終了しました。');else check()});
 setInterval(check,600000);
 $('ver').textContent=VERSION;
 flags();setState('idle');home();check();
-server('loadSettings').then(s=>{Object.assign(S,s,{loop:false});flags()}).catch(()=>{});
+server('loadSettings').then(s=>{delete s.loop;Object.assign(S,s);flags()}).catch(()=>{});
 }
 </script>
 </body>
